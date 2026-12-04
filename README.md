@@ -73,6 +73,16 @@ for field := range protox.WalkMessageFields(root, func(f protoreflect.FieldDescr
 }
 ```
 
+**`WalkUnknownFields`** — iterator over unknown protobuf fields in a message **instance**, recursing into
+sub-messages, list elements and map values. Yields `(message, field number)` once per distinct unknown
+number per message. Stops early if the consumer breaks.
+
+```go
+for msg, number := range protox.WalkUnknownFields(block.ProtoReflect()) {
+    fmt.Printf("%s has unknown field %d\n", msg.Descriptor().FullName(), number)
+}
+```
+
 ### Dynamic Timestamp helpers
 
 Utilities for converting a dynamically-typed `google.protobuf.Timestamp` message (obtained via
