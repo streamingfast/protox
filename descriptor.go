@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"slices"
 
 	"github.com/streamingfast/logging"
 	"go.uber.org/zap"
@@ -150,45 +151,71 @@ func WalkMessageDescriptors(root protoreflect.MessageDescriptor, logger *zap.Log
 	inner(root)
 }
 
-// WalkMessageFields walks through all fields in a message descriptor recursively, yielding each field
-// encountered during the traversal. This is useful for operations that need to process all fields
-// in a message hierarchy, such as calculating leaf column counts or processing field values.
+// WalkedField is an item yielded by [WalkMessageFields]. It is a struct so that more data can be
+// added later without breaking callers.
+type WalkedField struct {
+	// Field is the field currently visited.
+	Field protoreflect.FieldDescriptor
+
+	// Chain is the full chain of fields from the root message to [WalkedField.Field], root-level field
+	// first and [WalkedField.Field] itself last.
+	//
+	// WARNING: the underlying slice is reused by the walker between yields, it is only valid until the
+	// iterator advances. Use [WalkedField.ChainClone] (or [slices.Clone]) to keep it.
+	Chain []protoreflect.FieldDescriptor
+}
+
+// ChainClone returns a copy of [WalkedField.Chain] that is safe to retain after the iterator advances.
+func (w WalkedField) ChainClone() []protoreflect.FieldDescriptor {
+	return slices.Clone(w.Chain)
+}
+
+// WalkMessageFields walks all fields of a message descriptor depth-first, yielding each field along with
+// the chain of fields leading to it from the root (see [WalkedField]).
 //
-// The function performs a depth-first traversal of the message structure:
-// - For each field in the current message, it yields the field
-// - If the field is a message kind and not a well-known Google type, it recursively walks the nested message fields
-// - The traversal respects field filtering (fields that should be ignored are skipped)
-//
-// Parameters:
-//   - root: The message descriptor to start walking from
-//   - fieldFilter: Optional function to skip fields; return true to exclude a field from the walk
-//
-// Returns an iterator that yields [protoreflect.FieldDescriptor] for each field encountered.
-func WalkMessageFields(root protoreflect.MessageDescriptor, fieldFilter func(protoreflect.FieldDescriptor) bool) iter.Seq[protoreflect.FieldDescriptor] {
-	return func(yield func(protoreflect.FieldDescriptor) bool) {
-		var walkFields func(protoreflect.MessageDescriptor) bool
-		walkFields = func(desc protoreflect.MessageDescriptor) bool {
+// Traversal contract:
+//   - A message field is descended into (map fields descend into their entry message like any message field).
+//   - A field whose message is already on the current path (root included) is yielded but not descended into,
+//     which cuts recursive types.
+//   - A field whose message is a well-known `google.protobuf.*` type is yielded but not descended into.
+//   - A type reachable through several non-cyclic paths is walked once per path.
+//   - A field for which fieldFilter returns true is skipped and not descended into (fieldFilter can be nil).
+func WalkMessageFields(root protoreflect.MessageDescriptor, fieldFilter func(protoreflect.FieldDescriptor) bool) iter.Seq[WalkedField] {
+	return func(yield func(WalkedField) bool) {
+		onPath := map[protoreflect.FullName]struct{}{root.FullName(): {}}
+		var chain []protoreflect.FieldDescriptor
+
+		var walk func(desc protoreflect.MessageDescriptor) bool
+		walk = func(desc protoreflect.MessageDescriptor) bool {
 			fields := desc.Fields()
 			for i := range fields.Len() {
 				field := fields.Get(i)
-
 				if fieldFilter != nil && fieldFilter(field) {
 					continue
 				}
 
-				if !yield(field) {
+				chain = append(chain, field)
+				if !yield(WalkedField{Field: field, Chain: chain}) {
 					return false
 				}
 
 				if field.Kind() == protoreflect.MessageKind && !IsWellKnownGoogleField(field) {
-					if !walkFields(field.Message()) {
-						return false
+					msg := field.Message()
+					if _, cyclic := onPath[msg.FullName()]; !cyclic {
+						onPath[msg.FullName()] = struct{}{}
+						ok := walk(msg)
+						delete(onPath, msg.FullName())
+						if !ok {
+							return false
+						}
 					}
 				}
+
+				chain = chain[:len(chain)-1]
 			}
 			return true
 		}
 
-		walkFields(root)
+		walk(root)
 	}
 }

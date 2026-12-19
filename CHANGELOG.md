@@ -1,3 +1,13 @@
+## Unreleased
+
+### Changed
+
+- **Breaking**: `WalkMessageFields` now yields `WalkedField` (the field plus the `Chain` of fields from the root, reused between yields; use `ChainClone()` to retain it) instead of a bare `protoreflect.FieldDescriptor`
+
+### Fixed
+
+- `WalkMessageFields` no longer recurses forever on recursive message types (cyclic fields are yielded but not descended into)
+
 ## v0.1.0
 
 ### Added
